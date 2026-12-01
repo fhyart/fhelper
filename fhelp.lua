@@ -6,7 +6,7 @@ local VER = '1.19.24'
 script_name('fHelper')
 script_author('fhyart')
 script_version(VER)
-script_version_number(51)
+script_version_number(52)
 script_description('fHelper. Команда /fhelp')
 script_properties('work-in-pause')
 
@@ -5745,6 +5745,10 @@ F.LUDO_FREE = {'нфт', 'nft', 'контейнер', 'тайник', 'оско�
 -- furniture, tuning, certificates.
 F.LUDO_SKIP = {'объект:', 'анимация:', 'заморожен', 'компенсация:', 'деталь тюнинга', 'сумка', 'рюкзак',
   'за спиной', 'в руке', 'сертификат', 'квест', 'список'}
+-- The chests of the roulette the game gives for the time played (with their KD): free, as is
+-- the roulette window they open, for a short time after one of them was used.
+F.LUDO_ALLOW = {[569] = true, [799] = true, [1424] = true}
+F.LUDO_CRATE_WAIT = 30
 -- Kinds of the library that are never opened: accessories, objects, tuning, skins, cars.
 F.LUDO_KINDS_NOT = {acs = true, obj = true, tune = true, skin = true, car = true}
 -- «Использовать» and both «Открыть» of the item's menu.
@@ -5757,7 +5761,7 @@ F.LUDO_PAGES = {['cases'] = 'кейсы батлпасса', ['slot-machine'] = 
 F.ludo = {n = 0, last = {}}
 
 function F.ludo_item(item)
-  if not item then return false end
+  if not item or F.LUDO_ALLOW[item] then return false end
   local name = F.lower_fast(F.item_label(item) or '')
   if name == '' then return false end
   for _, w in ipairs(F.LUDO_FREE) do
@@ -5782,6 +5786,8 @@ function F.ludo_check(text)
   if not F.ANTILUDO or type(text) ~= 'string' then return nil end
   local action, rest = text:match('^([^|]+)|?(.*)$')
   if not action then return nil end
+  -- The roulette of a free chest just used is that chest opening: it goes.
+  if action == 'crate.roulette.open' and F.ludo.crate_until and os.clock() < F.ludo.crate_until then return nil end
   if F.LUDO_SEND[action] then return F.LUDO_SEND[action] end
   if action == 'battlePass.menu.changePage' then
     local page = (rest:gsub('^%s*["\']?', ''):gsub('["\']?%s*$', ''))
@@ -5795,6 +5801,7 @@ function F.ludo_check(text)
     if t ~= 1 or (F.iv and F.iv.open and F.iv.side == 'wh') then return nil end
     local b = F.iv and F.iv.blocks[t]
     local r = b and s and b.slots[s]
+    if r and F.LUDO_ALLOW[r.item] then F.ludo.crate_until = os.clock() + F.LUDO_CRATE_WAIT end
     if r and F.ludo_item(r.item) then return '«' .. F.item_label(r.item) .. '» (Ctrl)' end
     return nil
   end
@@ -5805,6 +5812,7 @@ function F.ludo_check(text)
     local s = tonumber(rest:match('"slot"%s*:%s*(%d+)'))
     local b = t and F.iv and F.iv.blocks[t]
     local r = b and s and b.slots[s]
+    if r and F.LUDO_ALLOW[r.item] then F.ludo.crate_until = os.clock() + F.LUDO_CRATE_WAIT end
     if r and F.ludo_item(r.item) then return '«' .. F.item_label(r.item) .. '»' end
   end
   return nil
@@ -16398,7 +16406,7 @@ F.PATCH = {
   {'1.19.24', '24.11.2026', {
     {'add', 'Музыка: треки azpotify прямо в меню fHelper, без телефона. Все жанры и радио, поиск по мере набора, избранное с сервера, очередь («играть следующим»), вперемешку и повтор, история. Плашка «сейчас играет» на экране с перемоткой и кнопками, мультимедийные клавиши и команда /fmusic', 'music'},
     {'fix', 'Игра больше не вылетает, если в окне передачи денег или предмета игрок рядом уходит из зоны видимости', 'screen'},
-    {'add', 'АнтиЛудоман: включён всегда и в настройках не выключается. Кейсы, ларцы, ящики (Super Car Box, Concept Car Luxury, Rare Box, WILD BOX и все остальные), сундуки, рулетки, лотерейные билеты и подарки не открываются; НФТ-контейнеры и тайники открываются как обычно. Не открываются ни из инвентаря (своего окна или игрового, ни кнопкой, ни через Ctrl+клик), ни из батлпасса (кейсы и игровой автомат), ни со вкладки кейсов. Продать, передать, переложить или выставить такой предмет в лавку можно как обычно', 'screen'},
+    {'add', 'АнтиЛудоман: включён всегда и в настройках не выключается. Кейсы, ларцы, ящики (Super Car Box, Concept Car Luxury, Rare Box, WILD BOX и все остальные), сундуки, рулетки, лотерейные билеты и подарки не открываются; НФТ-контейнеры, тайники и сундуки рулетки за отыгранное время (с КД) открываются как обычно. Не открываются ни из инвентаря (своего окна или игрового, ни кнопкой, ни через Ctrl+клик), ни из батлпасса (кейсы и игровой автомат), ни со вкладки кейсов. Продать, передать, переложить или выставить такой предмет в лавку можно как обычно', 'screen'},
     {'add', 'Новый год: своя тема, снег, сугробы по краю и гирлянда на меню и инвентаре. С 1 декабря по 14 января тема включается сама, потом возвращаются твои цвета. Снег можно выключить или оставить навсегда в «Цвет и шрифт»', 'screen'},
     {'fix', 'Инвентарь больше не запирает предметы по отметке «в лавке»: это только значок, клик всегда уходит на сервер. Старые отметки (лавка закрылась, был перезаход) снимаются, как только открываешь свою лавку и сервер показывает предметы свободными', 'screen'},
     {'fix', 'Отчёт: фриз, в который игра стояла и ждала Windows или диск, больше не пишется на fHelper — такие считаются отдельно, как и фризы свёрнутой игры', 'screen'},
@@ -27839,7 +27847,7 @@ function F.read_hotkey()
   F.fire_binds()
 end
 
-F.BUILD = 51
+F.BUILD = 52
 
 --@full{
 -- Updates. This whole region is left out of the build for the launcher (tools/release.py):
