@@ -2,11 +2,11 @@
 -- /fhelp opens the menu, /fhelpreload reloads it if the window sticks.
 -- UTF-8 file. ImGui gets these strings as UTF-8. Chat is converted to CP1251.
 
-local VER = '1.19.23'
+local VER = '1.19.24'
 script_name('fHelper')
 script_author('fhyart')
 script_version(VER)
-script_version_number(50)
+script_version_number(51)
 script_description('fHelper. Команда /fhelp')
 script_properties('work-in-pause')
 
@@ -168,6 +168,19 @@ local cfg = {
   lg_zoom = 1,
   cur_style = 0,
   cur_col = 0,
+  snow = 1,
+  ny_auto = 1,
+  ny_year = 0,
+  ny_prev_bg = -1,
+  ny_prev_acc = -1,
+  mus_bar = 1,
+  mus_keys = 1,
+  mus_auto = 1,
+  mus_shuffle = 0,
+  mus_repeat = 0,
+  mus_x = -1,
+  mus_y = -1,
+  mus_scale = 1,
   dlg_list = 0,
   dlg_pay = 0,
   dlg_money = 0,
@@ -284,6 +297,9 @@ local CFG_NUM = {
   {'inv_col', 0, 1}, {'inv_bg', 0, 0xFFFFFF}, {'inv_acc', 0, 0xFFFFFF},
   {'inv_bgmode', 0, 2}, {'inv_bgc', 0, 0xFFFFFF}, {'inv_bgdim', 0, 90}, {'inv_bgfit', 0, 2}, {'inv_cella', 30, 100},
   {'inv_sale', 0, 1}, {'inv_sell', 0, 1}, {'lg_on', 0, 1}, {'lg_scale', 0.8, 1.6}, {'lg_zoom', 0, 1}, {'cur_style', 0, 3}, {'cur_col', 0, 6},
+  {'snow', 0, 2}, {'ny_auto', 0, 1}, {'ny_year', 0, 9999}, {'ny_prev_bg', -1, 16777215}, {'ny_prev_acc', -1, 16777215},
+  {'mus_bar', 0, 1}, {'mus_keys', 0, 1}, {'mus_auto', 0, 1}, {'mus_shuffle', 0, 1}, {'mus_repeat', 0, 2},
+  {'mus_x', -1, 10000}, {'mus_y', -1, 10000}, {'mus_scale', 0.6, 2},
   {'dlg_list', 0, 1}, {'dlg_pay', 0, 1}, {'dlg_money', 0, 1}, {'dlg_give', 0, 1}, {'dlg_ask', 0, 1}, {'dlg_mem', 0, 1},
   {'inc_per', 1, 7}, {'inc_from', 0, 999999999999}, {'inc_to', 0, 999999999999},
   {'toast_on', 0, 1}, {'toast_pay', 0, 1}, {'toast_inc', 0, 1}, {'toast_exp', 0, 1}, {'toast_item', 0, 1},
@@ -380,6 +396,7 @@ if imgui_ok then
   ui.led_q = imgui.new.char[80]()
   ui.note_q = imgui.new.char[80]()
   ui.clog_q = imgui.new.char[80]()
+  ui.mus_q = imgui.new.char[120]()
   ui.fav_text = imgui.new.char[240]()
   ui.fav_label = imgui.new.char[80]()
   ui.fav_group = imgui.new.char[60]()
@@ -449,6 +466,7 @@ local NAV = {
   {'income', 'ICON_FA_COINS', 'Доходы'},
   {'chests', 'ICON_FA_GIFT', 'Сундуки'},
   {'chat', 'ICON_FA_COMMENTS', 'Чат'},
+  {'music', 'ICON_FA_MUSIC', 'Музыка'},
   {'items', 'ICON_FA_BOXES', 'Предметы'},
   {'shops', 'ICON_FA_STORE', 'Лавки'},
   {'store', 'ICON_FA_WAREHOUSE', 'Хранилище'},
@@ -3262,7 +3280,9 @@ F.THEMES = {
   {'Графит', 0x18181B, 0xF5B342},
   {'Вино', 0x2A1216, 0xF08A6E},
   {'Море', 0x0E2430, 0x2DD4BF},
+  {'Новый год', 0x0C1A2E, 0xE5484D},
 }
+F.NY_BG, F.NY_ACC = 0x0C1A2E, 0xE5484D
 
 -- «Базовый сет»: how the author's fHelper looks, the starting point.
 F.BASE_SET = {
@@ -5700,6 +5720,7 @@ end
 
 -- The same message a click in the window sends.
 function F.cef_send(text)
+  if F.ludo_block and F.ludo_block(text) then return end
   local bs = raknetNewBitStream()
   raknetBitStreamWriteInt8(bs, 220)
   raknetBitStreamWriteInt8(bs, 18)
@@ -5708,6 +5729,117 @@ function F.cef_send(text)
   raknetBitStreamWriteInt32(bs, 0)
   raknetSendBitStream(bs)
   raknetDeleteBitStream(bs)
+end
+
+-- АнтиЛудоман. Always on: no setting turns it off, only this line of the code.
+-- It stops the opening of cases, chests, caches and the like, and nothing else: such an item
+-- can still be sold, given, moved, put in a stall or thrown away.
+F.ANTILUDO = true
+-- What is a case: everything the game itself files as a box (Super Car Box, Concept Car Luxury,
+-- Rare Box, the crates, caskets, roulettes), and among other things those named so.
+F.LUDO_WORDS = {'кейс', 'ларец', 'ларца', 'ящик', 'сундук', 'рулетк', 'шкатулк', 'подарок', 'подарочн',
+  'мешок с подарками', 'новогодний мешок', 'коробка', 'лотерейн', 'билет розыгрыша', 'быстрый билет', ' box'}
+-- Never: NFT containers and caches (the player keeps those), shards, licences and chips.
+F.LUDO_FREE = {'нфт', 'nft', 'контейнер', 'тайник', 'осколок', 'осколки', 'лицензия', 'фишки'}
+-- Not opened at all, so not looked at: worn things, bags (their «Открыть» is a storage),
+-- furniture, tuning, certificates.
+F.LUDO_SKIP = {'объект:', 'анимация:', 'заморожен', 'компенсация:', 'деталь тюнинга', 'сумка', 'рюкзак',
+  'за спиной', 'в руке', 'сертификат', 'квест', 'список'}
+-- Kinds of the library that are never opened: accessories, objects, tuning, skins, cars.
+F.LUDO_KINDS_NOT = {acs = true, obj = true, tune = true, skin = true, car = true}
+-- «Использовать» and both «Открыть» of the item's menu.
+F.LUDO_OPEN = {[1] = true, [64] = true, [4096] = true}
+-- What the game's windows send to open a case: the roulette of a crate, the cases' tab.
+F.LUDO_SEND = {['crate.roulette.open'] = 'рулетка ящика', ['openCase.open'] = 'открытие кейса',
+  ['openCase.purchaseCase'] = 'покупка кейсов'}
+-- Pages of the battle pass that are a game of chance.
+F.LUDO_PAGES = {['cases'] = 'кейсы батлпасса', ['slot-machine'] = 'игровой автомат батлпасса'}
+F.ludo = {n = 0, last = {}}
+
+function F.ludo_item(item)
+  if not item then return false end
+  local name = F.lower_fast(F.item_label(item) or '')
+  if name == '' then return false end
+  for _, w in ipairs(F.LUDO_FREE) do
+    if name:find(w, 1, true) then return false end
+  end
+  local ok, db = pcall(F.lib_db)
+  local it = ok and db and db.by_id and db.by_id[item]
+  if it and it.cat == 'box' then return true end
+  if it and F.LUDO_KINDS_NOT[it.cat] then return false end
+  for _, w in ipairs(F.LUDO_SKIP) do
+    if name:find(w, 1, true) then return false end
+  end
+  name = ' ' .. name
+  for _, w in ipairs(F.LUDO_WORDS) do
+    if name:find(w, 1, true) then return true end
+  end
+  return false
+end
+
+-- What of a message to the server opens a case: a few words for the notice, or nil.
+function F.ludo_check(text)
+  if not F.ANTILUDO or type(text) ~= 'string' then return nil end
+  local action, rest = text:match('^([^|]+)|?(.*)$')
+  if not action then return nil end
+  if F.LUDO_SEND[action] then return F.LUDO_SEND[action] end
+  if action == 'battlePass.menu.changePage' then
+    local page = (rest:gsub('^%s*["\']?', ''):gsub('["\']?%s*$', ''))
+    return F.LUDO_PAGES[page]
+  end
+  -- Ctrl and a click: «use or put on at once». On a case in the bag the server opens it.
+  -- With a warehouse shown the same message only moves the item there: that stays free.
+  if action == 'inventory.moveItemForce' then
+    local t = tonumber(rest:match('"type"%s*:%s*(%d+)'))
+    local s = tonumber(rest:match('"slot"%s*:%s*(%d+)'))
+    if t ~= 1 or (F.iv and F.iv.open and F.iv.side == 'wh') then return nil end
+    local b = F.iv and F.iv.blocks[t]
+    local r = b and s and b.slots[s]
+    if r and F.ludo_item(r.item) then return '«' .. F.item_label(r.item) .. '» (Ctrl)' end
+    return nil
+  end
+  if action == 'clickOnButton' then
+    local bit = tonumber(rest:match('"action"%s*:%s*(%d+)'))
+    if not bit or not F.LUDO_OPEN[bit] then return nil end
+    local t = tonumber(rest:match('"type"%s*:%s*(%d+)'))
+    local s = tonumber(rest:match('"slot"%s*:%s*(%d+)'))
+    local b = t and F.iv and F.iv.blocks[t]
+    local r = b and s and b.slots[s]
+    if r and F.ludo_item(r.item) then return '«' .. F.item_label(r.item) .. '»' end
+  end
+  return nil
+end
+
+-- true: the message does not go. The notice once in a few seconds, every stop in the journal.
+function F.ludo_block(text)
+  local what = F.ludo_check(text)
+  if not what then return false end
+  local l = F.ludo
+  l.n = l.n + 1
+  l.last[#l.last + 1] = os.date('%H:%M:%S') .. '  ' .. what
+  if #l.last > 10 then table.remove(l.last, 1) end
+  local now = os.clock()
+  if not l.said or now - l.said > 3 then
+    l.said = now
+    -- Always seen, whatever the settings of the notices say.
+    local text = what .. ' — не открывается. Продать, передать и выставить в лавку можно'
+    local ok, t = pcall(F.toast, 'sys', {force = true, key = 'antiludo', icon = 'ICON_FA_BAN', title = 'АнтиЛудоман', text = text})
+    -- Notices switched off: the line of the menu and the chat say it.
+    if not ok or not t then
+      pcall(F.notify, 'АнтиЛудоман: ' .. text)
+      return true
+    end
+  end
+  pcall(F.log_line, 'АнтиЛудоман: остановлено — ' .. what)
+  return true
+end
+
+function F.cef_out_text(bs)
+  raknetBitStreamIgnoreBits(bs, 8)
+  if raknetBitStreamReadInt8(bs) ~= 18 then return nil end
+  local len = tonumber(raknetBitStreamReadInt16(bs)) or 0
+  if len <= 0 or len > 4096 then return nil end
+  return raknetBitStreamReadString(bs, len)
 end
 
 function F.car_name(car)
@@ -7797,17 +7929,27 @@ function F.dlg_money_extra(q)
 end
 
 -- Players near, by distance: their IDs, never sent anywhere by themselves.
+-- The window only reads the list. It is built in the main loop: asking the game about
+-- other players while it draws crashed it when a player left the area that same moment.
 function F.dlg_near()
+  F._dlg_near_want = os.clock()
   local c = F._dlg_near
-  if c and os.clock() - c.at < 0.5 then return c.list end
+  return c and c.list or {}
+end
+
+function F.dlg_near_tick()
+  local want = F._dlg_near_want
+  if not want or os.clock() - want > 1 then return end
+  local c = F._dlg_near
+  if c and os.clock() - c.at < 0.5 then return end
   local list = {}
   pcall(function()
     local mx, my, mz = getCharCoordinates(PLAYER_PED)
-    for _, ped in ipairs(getAllChars()) do
-      if ped ~= PLAYER_PED then
-        local ok, res, id = pcall(sampGetPlayerIdByCharHandle, ped)
-        id = ok and res and tonumber(id) or nil
-        if id then
+    local _, me = sampGetPlayerIdByCharHandle(PLAYER_PED)
+    for id = 0, (sampGetMaxPlayerId and sampGetMaxPlayerId(false) or 1003) do
+      if id ~= me and sampIsPlayerConnected(id) then
+        local ok, got, ped = pcall(sampGetCharHandleBySampPlayerId, id)
+        if ok and got and ped and doesCharExist(ped) then
           local x, y, z = getCharCoordinates(ped)
           local d = math.sqrt((x - mx) ^ 2 + (y - my) ^ 2 + (z - mz) ^ 2)
           local okn, nick = pcall(sampGetPlayerNickname, id)
@@ -7820,7 +7962,6 @@ function F.dlg_near()
   table.sort(list, function(a, b) return a.d < b.d end)
   while #list > 8 do table.remove(list) end
   F._dlg_near = {at = os.clock(), list = list}
-  return list
 end
 
 -- «12 5000» keeps the sum after the ID.
@@ -9199,7 +9340,7 @@ end
 function F.iv_sale_scan()
   local iv = F.iv
   local bag, stall = iv.blocks[1], iv.blocks[13]
-  if not bag or not stall or (iv.stab or 13) == 28 then return end
+  if not bag or (iv.stab or 13) == 28 then return end
   iv.sale = iv.sale or {}
   local all, shut = 0, 0
   for _, r in pairs(bag.slots) do
@@ -9213,6 +9354,21 @@ function F.iv_sale_scan()
     end
     return
   end
+  -- At the player's own stall the server greys out exactly what is in it. A mark on a cell the
+  -- server leaves open is old (the stall closed, the game was left): it goes.
+  local gone = 0
+  for slot, e in pairs(iv.sale) do
+    local r = bag.slots[slot]
+    if not r or r.item ~= e.item or not r.na then
+      iv.sale[slot] = nil
+      gone = gone + 1
+    end
+  end
+  if gone > 0 then
+    iv.dirty = true
+    pcall(F.iv_note, 'лавка: снято старых отметок ' .. gone .. ' — сервер показывает эти предметы свободными')
+  end
+  if not stall then return end
   local ids = {}
   for _, r in pairs(stall.slots) do ids[r.item] = true end
   local n = 0
@@ -10145,7 +10301,7 @@ function F.iv_cell(t, s, r, known, x, y, sz, hovered, q)
       F.iv_tag(x, y, sz, low, 'r', low_kind == 'price' and pc.price or (low_kind == 'ench' and pc.hi) or nil)
     end
   end
-  local locked = r.na or sale
+  local locked = r.na
   if r.dim or locked or dragged then F.round_rect(x, y, sz, sz, locked and pc.dim_lock or pc.dim, nil, cr) end
   if badge then
     F.iv_badge(x, y, sz, badge, sale and pc.hi or (buy and pc.bbuy) or pc.bna)
@@ -10166,8 +10322,9 @@ function F.iv_cell(t, s, r, known, x, y, sz, hovered, q)
     if (r.text or '') ~= '' and r.text ~= '$' and not shop and r.text ~= tostring(r.amount) then tip = tip .. '\nНа ячейке: ' .. F.iv_srv_text(r.text) end
     if r.str then tip = tip .. '\nПрочность: ' .. r.str .. '%' end
     if kd then tip = tip .. '\nКД: осталось ' .. F.left_text(kd) end
-    if sale then tip = tip .. '\nВыставлен в твоей лавке: пока он там, его не взять.\nОтметка снимется сама, когда предмет уйдёт из ячейки или лавка закроется'
-    elseif r.na then tip = tip .. '\nСейчас недоступен (так его пометил сервер для открытого окна)' end
+    if r.na then tip = tip .. '\nСейчас недоступен (так его пометил сервер для открытого окна)'
+    elseif sale then tip = tip .. '\nfHelper запомнил его в твоей лавке. Это только отметка: если он уже не там, бери как обычно.\nОтметка снимется, когда откроешь свою лавку и сервер покажет его свободным'
+    end
     if buy and buy > 0 then tip = tip .. '\nЭта лавка скупает такой предмет: $' .. F.num_text(buy) .. ' за шт.' end
     F.tip(tip)
   end
@@ -10878,7 +11035,7 @@ end
 
 function F.iv_refuse_note(hover)
   local r = hover.r
-  local why = r.na and 'сервер пометил его недоступным' or 'на нём отметка лавки'
+  local why = 'сервер пометил его недоступным'
   pcall(F.iv_note, 'клик не прошёл: блок ' .. tostring(hover.type) .. ', ячейка ' .. tostring(hover.slot) .. ', ' .. why)
   F.iv_car_note(string.format('клик по «%s» (блок %s, ячейка %s) не прошёл: %s', F.item_label(r.item), tostring(hover.type), tostring(hover.slot), why))
 end
@@ -10888,8 +11045,9 @@ function F.iv_input(hover)
   if iv.menu then return end
   local io = imgui.GetIO()
   local m = imgui.GetMousePos()
-  -- An unavailable item takes no actions, as in the game.
-  if hover and hover.r and (hover.r.na or F.iv_sale_of(hover.type, hover.slot, hover.r)) and (imgui.IsMouseClicked(0) or imgui.IsMouseClicked(1)) and not iv.sel then
+  -- An unavailable item takes no actions, as in the game. Only the server's mark locks: the mark
+  -- «in the stall» is fHelper's memory and can be old, so the click goes and the server decides.
+  if hover and hover.r and hover.r.na and (imgui.IsMouseClicked(0) or imgui.IsMouseClicked(1)) and not iv.sel then
     pcall(F.iv_refuse_note, hover)
     return
   end
@@ -11029,19 +11187,24 @@ function F.iv_overlay()
   local click = imgui.IsMouseClicked(0)
   local inside = m.x >= x and m.x < x + w and m.y >= y and m.y < y + h
   local ry = y + pad + hh + px(4)
+  local ludo = F.ANTILUDO and r and F.ludo_item(r.item)
   local function row(a, danger)
     local hv = m.x >= x + pad and m.x < x + w - pad and m.y >= ry and m.y < ry + rh
-    if hv then
+    -- АнтиЛудоман: opening a case is shown shut; a click only says why.
+    local shut = ludo and F.LUDO_OPEN[a[1]]
+    if hv and not shut then
       F.round_rect(x + pad, ry + 1, w - pad * 2, rh - 2, danger and F.col('bad', 34) or F.col('accent', 38), nil, px(5), fg)
       F.round_rect(x + pad, ry + px(5), px(2), rh - px(10), danger and F.col('bad') or F.col('accent'), nil, 1, fg)
     end
     local col = danger and F.col('bad', hv and 255 or 215) or F.col('text', hv and 255 or 210)
-    local g = F.faico(F.IV_ACT_ICON[a[1]] or 'ICON_FA_CIRCLE')
+    if shut then col = F.col('text', 90) end
+    local g = F.faico(shut and 'ICON_FA_LOCK' or (F.IV_ACT_ICON[a[1]] or 'ICON_FA_CIRCLE'))
     local tx = x + pad + px(10)
     if g ~= '' then
-      txt(font_main, 13 * hk, tx, ry + (rh - px(13)) / 2, danger and col or F.col('accent_hi', hv and 255 or 190), g)
+      txt(font_main, 13 * hk, tx, ry + (rh - px(13)) / 2, (danger or shut) and col or F.col('accent_hi', hv and 255 or 190), g)
     end
     txt(font_main, fs * hk, tx + ic, ry + (rh - px(fs)) / 2 - 1, col, a[2])
+    if shut and hv then F.tip('АнтиЛудоман: кейсы, ларцы и сундуки не открываются.\nПродать, передать, выставить в лавку можно как обычно') end
     ry = ry + rh
     return hv and click
   end
@@ -11302,6 +11465,10 @@ function F.draw_iv()
     imgui.PopTextWrapPos()
   end
   if base_ok then F.iv_input(hover) end
+  end
+  if not iv.view_mode and F.snow_on() then
+    pcall(F.snow_draw, 'inv_r', rx, ry, pw, right_h, nil, F.s(14))
+    if left_on then pcall(F.snow_draw, 'inv_l', lx, ly, pw, left_h, nil, F.s(14)) end
   end
   F.iv_overlay()
   imgui.End()
@@ -13958,6 +14125,134 @@ function F.look_color(id, label, key)
   end
 end
 
+-- New Year. From the 1st of December to the 14th of January the menu wears the New Year theme
+-- (once a season, the player's own colours are kept and come back after it) and snow falls.
+-- The season's number is the year that comes: December 2026 and January 2027 are both 2027.
+function F.ny_season(t)
+  local d = os.date('*t', t or os.time())
+  if d.month == 12 then return d.year + 1 end
+  if d.month == 1 and d.day <= 14 then return d.year end
+  return nil
+end
+
+function F.ny_is_on()
+  return cfg.ui_bg == F.NY_BG and cfg.ui_acc == F.NY_ACC
+end
+
+function F.ny_tick(t)
+  if cfg.ny_auto ~= 1 then return end
+  local season = F.ny_season(t)
+  if season then
+    if cfg.ny_year == season then return end
+    cfg.ny_year = season
+    if not F.ny_is_on() then
+      cfg.ny_prev_bg, cfg.ny_prev_acc = cfg.ui_bg, cfg.ui_acc
+      F.look_set({ui_bg = F.NY_BG, ui_acc = F.NY_ACC})
+      pcall(F.toast, 'sys', {force = true, key = 'newyear', icon = 'ICON_FA_SNOWFLAKE', title = 'С наступающим!',
+        text = 'Включена новогодняя тема и снег. Свои цвета вернутся сами после 14 января, а сменить тему можно в настройках'})
+      pcall(F.log_line, 'Новый год: включена новогодняя тема')
+    end
+    dirty = true
+  elseif (cfg.ny_prev_bg or -1) >= 0 then
+    -- The season is over: the theme goes back, if the player did not pick another meanwhile.
+    if F.ny_is_on() then
+      F.look_set({ui_bg = cfg.ny_prev_bg, ui_acc = math.max(0, cfg.ny_prev_acc or F.LOOK_DEF.ui_acc)})
+      pcall(F.log_line, 'Новый год: вернулась прежняя тема')
+    end
+    cfg.ny_prev_bg, cfg.ny_prev_acc = -1, -1
+    dirty = true
+  end
+end
+
+-- Snow: 0 off, 1 in the season, 2 always.
+function F.snow_on()
+  if cfg.snow == 2 then return true end
+  return cfg.snow == 1 and F.ny_season() ~= nil
+end
+
+F.snow_st = {}
+-- Its own dice: the snow takes nothing from math.random, which other parts count on.
+F._snow_seed = 12345
+function F.snow_rand()
+  F._snow_seed = (F._snow_seed * 1103515245 + 12345) % 2147483648
+  return F._snow_seed / 2147483648
+end
+F.SNOW_GARLAND = {{255, 80, 80}, {255, 205, 70}, {90, 220, 120}, {90, 170, 255}, {230, 120, 255}}
+
+-- Falling flakes over a window, a drift along its top and a garland under the drift.
+-- Only drawn: the clicks go through to the window as before.
+function F.snow_draw(key, x, y, w, h, dl, rad)
+  if w < 40 or h < 40 then return end
+  dl = dl or imgui.GetWindowDrawList()
+  local now = os.clock()
+  local st = F.snow_st[key]
+  local want = math.max(12, math.min(90, math.floor(w * h / 9000)))
+  if not st or st.w ~= w or st.h ~= h then
+    st = {w = w, h = h, at = now, flakes = {}}
+    for i = 1, want do
+      st.flakes[i] = {x = F.snow_rand() * w, y = F.snow_rand() * h, v = 18 + F.snow_rand() * 34,
+        r = 1 + F.snow_rand() * 2.2, ph = F.snow_rand() * 6.28, sw = 6 + F.snow_rand() * 14}
+    end
+    F.snow_st[key] = st
+  end
+  local dt = math.min(0.1, math.max(0, now - st.at))
+  st.at = now
+  local k = F.s(1)
+  for _, f in ipairs(st.flakes) do
+    f.y = f.y + f.v * dt * k
+    if f.y > h + 4 then
+      f.y, f.x = -4, F.snow_rand() * w
+    end
+    local fx = x + (f.x + math.sin(now * 0.8 + f.ph) * f.sw) % w
+    local a = math.floor(120 + 110 * (f.r / 3.2))
+    dl:AddCircleFilled(imgui.ImVec2(fx, y + f.y), f.r * k, F.rgba(255, 255, 255, math.min(235, a)), 8)
+  end
+  -- The drift: soft white lumps along the top edge, the same every frame.
+  local step = 14 * k
+  local n = math.floor(w / step)
+  local r0 = rad or 0
+  for i = 0, n do
+    local cx = x + i * step + step / 2
+    local inset = math.min(r0, cx - x, x + w - cx)
+    local lift = r0 > 0 and (r0 - math.sqrt(math.max(0, r0 * r0 - (r0 - inset) * (r0 - inset)))) or 0
+    local s = 6 + 4 * math.abs(math.sin(i * 1.7)) + 2 * math.abs(math.sin(i * 0.53))
+    if cx > x + 2 and cx < x + w - 2 then
+      dl:AddCircleFilled(imgui.ImVec2(cx, y + lift + 1 * k), s * k * 0.62, F.rgba(244, 249, 255, 245), 14)
+    end
+  end
+  -- The garland: small lamps on a thin wire that sags between hooks, blinking in turns.
+  local gy = y + 9 * k
+  local span = 70 * k
+  local lamps = math.floor(w / (18 * k))
+  local wire = F.rgba(40, 60, 50, 200)
+  local px_, py_
+  for i = 0, lamps do
+    local lx = x + 10 * k + i * (w - 20 * k) / math.max(1, lamps)
+    local ph = ((lx - x) % span) / span
+    local ly = gy + math.sin(ph * math.pi) * 5 * k
+    if px_ then dl:AddLine(imgui.ImVec2(px_, py_), imgui.ImVec2(lx, ly), wire, 1) end
+    px_, py_ = lx, ly
+    local c = F.SNOW_GARLAND[i % #F.SNOW_GARLAND + 1]
+    local on = 0.55 + 0.45 * math.sin(now * 2.2 + i * 1.3)
+    dl:AddCircleFilled(imgui.ImVec2(lx, ly + 3 * k), 4.5 * k, F.rgba(c[1], c[2], c[3], math.floor(50 * on)), 12)
+    dl:AddCircleFilled(imgui.ImVec2(lx, ly + 3 * k), 2.3 * k, F.rgba(c[1], c[2], c[3], math.floor(140 + 115 * on)), 10)
+  end
+end
+
+-- The window being drawn now, under its own name.
+function F.snow_window(key, rad)
+  if not F.snow_on() then return end
+  if not rad then
+    local ok, st = pcall(imgui.GetStyle)
+    rad = ok and st and st.WindowRounding or 0
+  end
+  local p, sz = imgui.GetWindowPos(), imgui.GetWindowSize()
+  local dl = imgui.GetWindowDrawList()
+  dl:PushClipRect(imgui.ImVec2(p.x, p.y), imgui.ImVec2(p.x + sz.x, p.y + sz.y), false)
+  F.snow_draw(key, p.x, p.y, sz.x, sz.y, dl, rad)
+  dl:PopClipRect()
+end
+
 function F.look_card()
   F.card_begin('Цвет и шрифт', 'Меню, уведомления и плашки на экране', 'ICON_FA_PALETTE')
   imgui.TextUnformatted('Тема')
@@ -13979,6 +14274,19 @@ function F.look_card()
     if clicked then F.look_set({ui_bg = t[2], ui_acc = t[3]}) end
   end
   F.advance(p, w, rows * (ch + gap) - gap)
+  imgui.Spacing()
+  imgui.TextUnformatted('Снег')
+  local sn = F.segment('lksnow', {{0, 'Выключен'}, {1, 'В новогодние праздники'}, {2, 'Всегда'}}, cfg.snow or 1, math.min(F.s(460), w))
+  if sn and sn ~= cfg.snow then
+    cfg.snow = sn
+    dirty = true
+  end
+  local nya = cfg.ny_auto == 1
+  if F.switch('lknyauto', 'Новогодняя тема сама', nya, 'С 1 декабря по 14 января, потом вернутся твои цвета') then
+    cfg.ny_auto = nya and 0 or 1
+    dirty = true
+  end
+  F.hint('АнтиЛудоман включён всегда: кейсы, ларцы, ящики, сундуки и рулетки не открываются (НФТ-контейнеры и тайники можно) ни из инвентаря, ни из батлпасса, ни со вкладки кейсов. В настройках он не выключается.')
   imgui.Spacing()
   if imgui.ColorEdit3 then
     F.look_color('lkbg', 'Фон', 'ui_bg')
@@ -14730,11 +15038,35 @@ function F.rep_focus()
   return front
 end
 
+-- How long the game's own thread really worked, in seconds: kernel and user time together.
+-- A stall where it hardly worked was the thread waiting (the disk, Windows), not work done.
+function F.rep_cpu()
+  if not ffi_ok or F._cpu_def == false then return nil end
+  if F._cpu_def == nil then
+    F._cpu_def = pcall(ffi.cdef, [[
+      void* __stdcall GetCurrentThread(void);
+      int __stdcall GetThreadTimes(void* h, uint64_t* c, uint64_t* e, uint64_t* k, uint64_t* u);
+    ]]) and true or false
+    if F._cpu_def then F._cpu_buf = ffi.new('uint64_t[4]') end
+  end
+  if not F._cpu_def then return nil end
+  local b = F._cpu_buf
+  local ok, got = pcall(ffi.C.GetThreadTimes, ffi.C.GetCurrentThread(), b, b + 1, b + 2, b + 3)
+  if not ok or got == 0 then
+    F._cpu_def = false
+    return nil
+  end
+  return tonumber(b[2] + b[3]) / 1e7
+end
+
 function F.rep_frame(t, paused)
   if cfg.rep_on ~= 1 then return end
   local r = F.rep
   local own, top = r.fr_own, r.fr_top
   r.fr_own, r.fr_top, r.fr_top_dt = 0, nil, 0
+  local cpu = F.rep_cpu()
+  local cpu_last = r.fcpu
+  r.fcpu = cpu
   local last = r.ft
   r.ft = t
   if not last then return end
@@ -14763,14 +15095,19 @@ function F.rep_frame(t, paused)
     m.stall = m.stall + 1
     if dt > F.REP_BIG then s.big = s.big + 1 end
     if dt > s.max then s.max, s.max_at = dt, os.time() end
-    -- Whose stall it is: fHelper's when it took a good part of that frame itself.
-    local mine = own >= dt * 0.4 or own >= 0.05
-    if mine then s.ours = s.ours + 1 end
-    local list = r.stalls
     local front = F.rep_focus()
     if front == false then s.back = (s.back or 0) + 1 end
+    -- The thread worked under a third of the stall: it waited for the disk or Windows. Then even
+    -- a long piece of fHelper (a check of a file) was waiting with the rest of the game.
+    local work = cpu and cpu_last and math.max(0, cpu - cpu_last) or nil
+    local wait = work ~= nil and work < dt * 0.33
+    if wait and front ~= false then s.wait = (s.wait or 0) + 1 end
+    -- Whose stall it is: fHelper's when it took a good part of that frame itself.
+    local mine = (own >= dt * 0.4 or own >= 0.05) and not wait and front ~= false
+    if mine then s.ours = s.ours + 1 end
+    local list = r.stalls
     local chat, dlg = pcall(sampIsChatInputActive), pcall(sampIsDialogActive)
-    list[#list + 1] = {t = os.time(), dt = dt, own = own, top = top, mine = mine, page = show and F.rep_page_key() or nil,
+    list[#list + 1] = {t = os.time(), dt = dt, own = own, top = top, mine = mine, wait = wait, work = work, page = show and F.rep_page_key() or nil,
       front = front, chat = chat and sampIsChatInputActive() or false, dlg = dlg and sampIsDialogActive() or false}
     if #list > 25 then table.remove(list, 1) end
   end
@@ -15381,11 +15718,15 @@ function F.rep_build(kind, why)
     if (r.all.back or 0) > 0 then
       L(string.format('  Из них %d — когда игра была не на переднем плане (свёрнута или открыто другое окно): в фоне она рисует кадр редко, это не фриз.', r.all.back))
     end
+    if (r.all.wait or 0) > 0 then
+      L(string.format('  Из них %d — игра стояла и ждала Windows или диск (процессор на неё почти не работал): это не скрипты, а компьютер в этот момент.', r.all.wait))
+    end
     for i = math.max(1, #r.stalls - 14), #r.stalls do
       local x = r.stalls[i]
       L(string.format('  %s  %4.0f мс  fHelper занял %5.1f мс%s%s%s%s', os.date('%H:%M:%S', x.t), x.dt * 1000, x.own * 1000,
         x.top and (' (больше всего: ' .. x.top .. ')') or '', x.page and (', открыто меню: ' .. F.news_title(x.page)) or '',
-        (x.front == false and ', игра была не на переднем плане' or '') .. (x.dlg and ', открыто окно игры' or '') .. (x.chat and ', открыт чат' or ''),
+        (x.front == false and ', игра была не на переднем плане' or '') .. (x.wait and string.format(', игра ждала систему (работала %.0f мс)', (x.work or 0) * 1000) or '')
+          .. (x.dlg and ', открыто окно игры' or '') .. (x.chat and ', открыт чат' or ''),
         x.mine and '  <- fHelper' or ''))
     end
   end
@@ -15660,6 +16001,8 @@ function F.rep_inv(L, H)
   L('Последние события инвентаря:')
   if #st.ring == 0 then L('  пока ни одного') end
   for _, line in ipairs(st.ring) do L('  ' .. line) end
+  L(string.format('АнтиЛудоман: %s, остановлено %d%s', F.ANTILUDO and 'включён' or 'выключен в коде', F.ludo.n,
+    #F.ludo.last > 0 and (' (' .. table.concat(F.ludo.last, '; ') .. ')') or ''))
 
   H('Свои окна (окна сервера)')
   local on = {}
@@ -16052,6 +16395,14 @@ end
 -- Update notes. New entries go on top.
 
 F.PATCH = {
+  {'1.19.24', '24.11.2026', {
+    {'add', 'Музыка: треки azpotify прямо в меню fHelper, без телефона. Все жанры и радио, поиск по мере набора, избранное с сервера, очередь («играть следующим»), вперемешку и повтор, история. Плашка «сейчас играет» на экране с перемоткой и кнопками, мультимедийные клавиши и команда /fmusic', 'music'},
+    {'fix', 'Игра больше не вылетает, если в окне передачи денег или предмета игрок рядом уходит из зоны видимости', 'screen'},
+    {'add', 'АнтиЛудоман: включён всегда и в настройках не выключается. Кейсы, ларцы, ящики (Super Car Box, Concept Car Luxury, Rare Box, WILD BOX и все остальные), сундуки, рулетки, лотерейные билеты и подарки не открываются; НФТ-контейнеры и тайники открываются как обычно. Не открываются ни из инвентаря (своего окна или игрового, ни кнопкой, ни через Ctrl+клик), ни из батлпасса (кейсы и игровой автомат), ни со вкладки кейсов. Продать, передать, переложить или выставить такой предмет в лавку можно как обычно', 'screen'},
+    {'add', 'Новый год: своя тема, снег, сугробы по краю и гирлянда на меню и инвентаре. С 1 декабря по 14 января тема включается сама, потом возвращаются твои цвета. Снег можно выключить или оставить навсегда в «Цвет и шрифт»', 'screen'},
+    {'fix', 'Инвентарь больше не запирает предметы по отметке «в лавке»: это только значок, клик всегда уходит на сервер. Старые отметки (лавка закрылась, был перезаход) снимаются, как только открываешь свою лавку и сервер показывает предметы свободными', 'screen'},
+    {'fix', 'Отчёт: фриз, в который игра стояла и ждала Windows или диск, больше не пишется на fHelper — такие считаются отдельно, как и фризы свёрнутой игры', 'screen'},
+  }},
   {'1.19.23', '21.11.2026', {
     {'del', 'Смена курсора: курсор теперь всегда как в игре. Если раньше был выбран свой, fHelper вернёт курсор игры, он появится после перезапуска игры', 'screen'},
     {'fix', 'Осмотр другого игрока снова открывается своей панелью: после недавней правки инвентаря fHelper открывал вместо неё обычный инвентарь', 'screen'},
@@ -17428,6 +17779,8 @@ function F.cef_packet_run(bs)
   if not fine then F.feed_err('машины', err) end
   fine, err = pcall(F.shop_packet, text)
   if not fine then F.feed_err('лавки', err) end
+  fine, err = pcall(F.mus_packet, text)
+  if not fine then F.feed_err('музыка', err) end
   fine, err = pcall(F.bag_packet, text)
   if not fine then F.feed_err('инвентарь', err) end
   fine, err = pcall(F.chest_packet, text)
@@ -21235,7 +21588,7 @@ end
 
 F.toasts = {}
 F.toast_log = {}
-F.TOAST_TONE = {pay = 'accent', inc = 'accent', exp = 'bad', item = 'accent_hi', car = 'accent', sys = 'text', shop = 'accent', chest = 'accent_hi'}
+F.TOAST_TONE = {game = 'accent_hi', pay = 'accent',inc = 'accent', exp = 'bad', item = 'accent_hi', car = 'accent', sys = 'text', shop = 'accent', chest = 'accent_hi'}
 F.TOAST_PLACES = {{0, 'Справа'}, {1, 'Справа внизу'}, {2, 'Сверху'}, {3, 'Снизу'}, {4, 'Своё место'}}
 F.TOAST_MIN = {{0, 'Любая'}, {10000, 'от 10к'}, {100000, 'от 100к'}, {1000000, 'от 1кк'}}
 
@@ -21254,7 +21607,7 @@ function F.toast(kind, o)
       if t.key == o.key and t.till > now + 0.3 then
         if o.qty then t.qty = (t.qty or 0) + o.qty end
         if o.amount then t.amount = (t.amount or 0) + o.amount end
-        if o.text then t.text = o.text end
+        if o.text then t.text, t._lines = o.text, nil end
         t.till, t.life, t.bump = now + life, life, now
         if t.log then t.log.text, t.log.amount, t.log.qty = t.text, t.amount, t.qty end
         return t
@@ -21263,7 +21616,7 @@ function F.toast(kind, o)
   end
   local t = {
     kind = kind, key = o.key, icon = o.icon, title = o.title or '', text = o.text or '',
-    amount = o.amount, qty = o.qty, item = o.item, neg = o.neg, vc = o.vc,
+    amount = o.amount, qty = o.qty, item = o.item, neg = o.neg, vc = o.vc, wrap = o.wrap,
     born = now, till = now + life, life = life,
   }
   t.log = {at = os.date('%H:%M:%S'), kind = kind, title = t.title, text = t.text, amount = t.amount, qty = t.qty, neg = t.neg, item = t.item}
@@ -21418,7 +21771,13 @@ function F.toast_card(t, x, y, w, h, a, ts, now)
   local qw = qtxt ~= '' and F.text_w(font_main, qtxt) * km or 0
   if qw > 0 then F.text_at(font_main, 14, right - qw, y + 33 * ts, F.col('accent_hi', A(255)), qtxt, nil, ts) end
   local text_w = (right - tx - qw - 8 * ts) / km
-  F.text_at(font_main, 14, tx, y + 33 * ts, F.col('text', A(170)), F.fit_text(font_main, t.text, text_w), nil, ts)
+  if t.wrap and t._lines and #t._lines > 1 then
+    for i, line in ipairs(t._lines) do
+      F.text_at(font_main, 14, tx, y + 33 * ts + (i - 1) * F.TOAST_LINE * ts, F.col('text', A(170)), F.fit_text(font_main, line, text_w), nil, ts)
+    end
+  else
+    F.text_at(font_main, 14, tx, y + 33 * ts, F.col('text', A(170)), F.fit_text(font_main, t.text, text_w), nil, ts)
+  end
   if cfg.toast_bar == 1 and t.life and t.life > 0 then
     local frac = math.max(0, math.min(1, (t.till - now) / t.life))
     local bw = (w - 2 * r) * frac
@@ -21426,14 +21785,65 @@ function F.toast_card(t, x, y, w, h, a, ts, now)
   end
 end
 
+-- A long text of a notification that may take more lines (the game's own): its words in up to
+-- F.TOAST_WRAP lines of the card's width, kept for that width.
+F.TOAST_LINE = 17
+F.TOAST_WRAP = 3
+
+function F.toast_wrap(t, w, ts)
+  if not t.wrap then return 1 end
+  local km = 14 / 16 * ts
+  local max_w = (w - (16 + 38 + 12 + 14 + 8) * ts) / km
+  local key = math.floor(max_w)
+  if t._wrap_w == key and t._lines then return #t._lines end
+  local lines, cur = {}, ''
+  for word in tostring(t.text or ''):gmatch('%S+') do
+    local try = cur == '' and word or (cur .. ' ' .. word)
+    if cur ~= '' and F.text_w(font_main, try) > max_w then
+      lines[#lines + 1] = cur
+      cur = word
+    else
+      cur = try
+    end
+  end
+  if cur ~= '' then lines[#lines + 1] = cur end
+  if #lines > F.TOAST_WRAP then
+    local rest = {}
+    for i = F.TOAST_WRAP, #lines do rest[#rest + 1] = lines[i] end
+    for i = #lines, F.TOAST_WRAP, -1 do lines[i] = nil end
+    lines[F.TOAST_WRAP] = table.concat(rest, ' ')
+  end
+  if #lines == 0 then lines[1] = '' end
+  t._lines, t._wrap_w = lines, key
+  return #lines
+end
+
 function F.draw_toasts()
   local list = F.toasts
   local n = #list
   if n == 0 then return end
   local ax, ay, w, h, gap, up, sw, sh, ts = F.toast_geo()
-  local step = (h + gap) * (up and -1 or 1)
-  local top = up and (ay + step * (n - 1)) or ay
-  local total = n * h + (n - 1) * gap
+  -- Every card's own height: a long text of the game's adds lines. The newest stays where the
+  -- place says, the older ones go away from it.
+  local tops, hs = {}, {}
+  local edge = up and (ay + h) or ay
+  for i = 1, n do
+    local hh = h + (F.toast_wrap(list[i], w, ts) - 1) * F.TOAST_LINE * ts
+    hs[i] = hh
+    if up then
+      tops[i] = edge - hh
+      edge = tops[i] - gap
+    else
+      tops[i] = edge
+      edge = edge + hh + gap
+    end
+  end
+  local top, bottom = math.huge, -math.huge
+  for i = 1, n do
+    top = math.min(top, tops[i])
+    bottom = math.max(bottom, tops[i] + hs[i])
+  end
+  local total = bottom - top
   local pad = 30 * ts
   local WF = imgui.WindowFlags
   local flags = WF.NoTitleBar + WF.NoResize + WF.NoScrollbar + WF.NoScrollWithMouse + WF.NoCollapse
@@ -21453,16 +21863,16 @@ function F.draw_toasts()
   local dir = (ax + w / 2 > sw / 2) and 1 or -1
   for i = 1, n do
     local t = list[i]
-    local y = ay + step * (i - 1)
+    local y, hh = tops[i], hs[i]
     local ain = math.min(1, (now - t.born) / 0.2)
     local aout = math.min(1, math.max(0, (t.till - now) / 0.4))
     local pulse = t.bump and math.max(0, 1 - (now - t.bump) / 0.3) or 0
     local x = ax + (1 - ain) * 24 * ts * dir
-    F.toast_card(t, x, y, w, h, math.min(ain, aout) * alpha, ts, now)
-    if pulse > 0 then F.round_rect(x, y, w, h, nil, F.col('accent', math.floor(200 * pulse)), math.max(8, 12 * ts)) end
+    F.toast_card(t, x, y, w, hh, math.min(ain, aout) * alpha, ts, now)
+    if pulse > 0 then F.round_rect(x, y, w, hh, nil, F.col('accent', math.floor(200 * pulse)), math.max(8, 12 * ts)) end
     if show then
       imgui.SetCursorScreenPos(imgui.ImVec2(x, y))
-      imgui.InvisibleButton('##toast' .. i, imgui.ImVec2(w, h))
+      imgui.InvisibleButton('##toast' .. i, imgui.ImVec2(w, hh))
       if imgui.IsItemHovered() then
         t.till = math.max(t.till, now + 0.6)
         F.tip('Перетащи, чтобы сдвинуть. Правый клик закроет')
@@ -21590,6 +22000,648 @@ function F.toast_ui()
   ui.toast_alpha[0] = cfg.toast_alpha * 100
   ui.toast_time[0] = cfg.toast_time
   ui.toast_max[0] = cfg.toast_max
+end
+
+-- Music (azpotify). The game's phone is only a remote: it takes the lists from the server's
+-- web API (server-api.arizona.games, the same address the phone uses, no account in it) and
+-- tells the server playTrack|id|category, rewindTrack|id|second, stopTrack|id,
+-- selectTrack|id|category, addToFavorite|id and removeFromFavorite|id; the game plays. The
+-- category is the place of the genre in the phone's grid, from 1. The time is counted here, as
+-- the phone counts it, and the next track is played by fHelper when one ends.
+F.MUS_API = 'https://server-api.arizona.games/client/azpotify'
+F.MUS_GENRES = {
+  {'top', 'Топ 100'}, {'pop', 'Поп'}, {'indie', 'Инди'}, {'rnb', 'RnB'}, {'electronic', 'Электроника'},
+  {'classic', 'Классика'}, {'phonk', 'Phonk'}, {'rock', 'Рок'}, {'jazz', 'Джаз/Кантри'}, {'chanson', 'Шансон'},
+  {'rap', 'Рэп'}, {'delorenzy', 'Delorenzy'}, {'nfs', 'NFS'}, {'radio', 'Радио'},
+}
+F.MUS_RADIO = {{id = -1, name = 'Los Santos FM'}, {id = -2, name = 'San Fierro FM'}, {id = -3, name = 'Las Venturas FM'}}
+F.MUS_PAGE = 50
+F.MUS_GAP = 1.0
+F.MUS_HIST_MAX = 100
+F.mus = {lists = {}, favs = {}, fav_set = {}, queue = {}, qi = 0, want = {}, hist = nil, auto_srv = true, bar_srv = true}
+
+function F.mus_cat(genre)
+  for i, g in ipairs(F.MUS_GENRES) do if g[1] == genre then return i end end
+  return 1
+end
+
+function F.url_enc(s)
+  return (tostring(s or ''):gsub('[^%w%-%._~]', function(c) return string.format('%%%02X', c:byte()) end))
+end
+
+-- A track as the API gives it.
+function F.mus_track(r)
+  if type(r) ~= 'table' or not tonumber(r.id) then return nil end
+  local function clean(s)
+    -- Characters outside the basic plane come as broken halves: they go.
+    return F.trim((tostring(s or ''):gsub('\237[\160-\191][\128-\191]', '')))
+  end
+  return {id = tonumber(r.id), name = clean(r.song_name), artist = clean(r.artist_name), dur = tonumber(r.duration) or 0}
+end
+
+function F.mus_parse(s)
+  local ok, v = pcall(F.json_value, s or '', 1)
+  if not ok or type(v) ~= 'table' then return nil end
+  local rows = v.data or v
+  if type(rows) ~= 'table' then return nil end
+  local out = {}
+  for _, r in ipairs(rows) do
+    local t = F.mus_track(r)
+    if t then out[#out + 1] = t end
+  end
+  local last = type(v.meta) == 'table' and tonumber(v.meta.last_page) or nil
+  return out, last
+end
+
+-- Requests are put here and started by the main loop: downloads only from there.
+function F.mus_ask(key, url, done)
+  if F.mus.want[key] then return end
+  F.mus.want[key] = {url = url, done = done}
+end
+
+function F.mus_list(genre)
+  local l = F.mus.lists[genre]
+  if not l then
+    l = {tracks = {}, page = 0}
+    if genre == 'radio' then
+      for _, r in ipairs(F.MUS_RADIO) do l.tracks[#l.tracks + 1] = {id = r.id, name = r.name, artist = 'Радио', dur = 0} end
+    end
+    F.mus.lists[genre] = l
+  end
+  return l
+end
+
+function F.mus_more(genre)
+  local l = F.mus_list(genre)
+  if l.loading or l.done then return end
+  l.loading, l.err = true, nil
+  local page = l.page + 1
+  F.mus_ask('g' .. genre, string.format('%s/v3/az-spotify/getByCategorie?type=%s&perPage=%d&page=%d', F.MUS_API, genre, F.MUS_PAGE, page),
+    function(ok, body)
+      l.loading = false
+      local rows, last = nil, nil
+      if ok then rows, last = F.mus_parse(body) end
+      if not rows then
+        l.err = 'Список не загрузился, попробуй ещё раз'
+        return
+      end
+      l.page = page
+      local seen = {}
+      for _, t in ipairs(l.tracks) do seen[t.id] = true end
+      for _, t in ipairs(rows) do
+        if not seen[t.id] then l.tracks[#l.tracks + 1] = t end
+      end
+      if #rows == 0 or (last and page >= last) then l.done = true end
+    end)
+end
+
+function F.mus_search(q)
+  q = F.trim(q or '')
+  local m = F.mus
+  m.sq = q
+  if q == '' then
+    m.found = nil
+    return
+  end
+  m.found = {loading = true, tracks = {}, q = q}
+  local res = m.found
+  m.want.search = nil
+  F.mus_ask('search', F.MUS_API .. '/v1/az-spotify-v2/search?name=' .. F.url_enc(q), function(ok, body)
+    res.loading = false
+    local rows = ok and F.mus_parse(body) or nil
+    if not rows then res.err = 'Поиск не удался, попробуй ещё раз' else res.tracks = rows end
+  end)
+end
+
+function F.mus_fav_load()
+  local m = F.mus
+  if #m.favs == 0 then
+    m.fav_tracks = {}
+    return
+  end
+  local ids = {}
+  for _, id in ipairs(m.favs) do ids[#ids + 1] = tostring(id) end
+  m.fav_loading = true
+  F.mus_ask('favs', F.MUS_API .. '/v1/az-spotify-v2/getFavorites?list=' .. table.concat(ids, ','), function(ok, body)
+    m.fav_loading = false
+    local rows = ok and F.mus_parse(body) or nil
+    if rows then m.fav_tracks = rows end
+  end)
+end
+
+-- The main loop: downloads, the end of a track, the media keys.
+function F.mus_tick(now)
+  local m = F.mus
+  for key, r in pairs(m.want) do
+    m.want[key] = nil
+    F._mus_n = (F._mus_n or 0) + 1
+    local path = F.cfg_dir() .. '\\fhelp_mus_' .. (F._mus_n % 4) .. '.json'
+    F.fetch(r.url, path, function(ok)
+      local body = ok and F.upd_read(path) or nil
+      os.remove(path)
+      local fine, err = pcall(r.done, body ~= nil, body)
+      if not fine then F.log_line('Музыка: ' .. tostring(err)) end
+    end, 15)
+  end
+  local p = m.now
+  if p and p.playing and p.dur > 0 and F.mus_pos() >= p.dur then
+    p.playing = false
+    if cfg.mus_auto == 1 and m.auto_srv then F.mus_next(true) end
+  end
+  -- The queue ran to the end of a genre's page: play goes on from the next one when it comes.
+  if m.after_more and m.qsrc then
+    local l = F.mus_list(m.qsrc)
+    if not l.loading then
+      m.after_more = nil
+      if #l.tracks > #m.queue then F.mus_play(l.tracks, #m.queue + 1, F.mus_cat(m.qsrc), m.qsrc) end
+    end
+  end
+  if m.pending and now >= (m.pending.at or 0) then
+    local a = m.pending
+    m.pending = nil
+    F.mus_do(a.kind, a.track, a.sec)
+  end
+  if cfg.mus_keys == 1 then
+    local function hit(vk)
+      local ok, v = pcall(wasKeyPressed, vk)
+      return ok and v
+    end
+    if hit(0xB3) then F.mus_toggle() end
+    if hit(0xB0) then F.mus_next() end
+    if hit(0xB1) then F.mus_prev() end
+  end
+end
+
+-- Seconds of the track played.
+function F.mus_pos()
+  local p = F.mus.now
+  if not p then return 0 end
+  local s = p.off or 0
+  if p.playing then s = s + os.clock() - p.at end
+  if p.dur > 0 then s = math.min(s, p.dur) end
+  return math.max(0, s)
+end
+
+-- The server takes a command a second at most, as the phone sends them: a faster one waits.
+function F.mus_do(kind, track, sec)
+  local m = F.mus
+  local now = os.clock()
+  if now - (m.sent or -10) < F.MUS_GAP then
+    m.pending = {kind = kind, track = track, sec = sec, at = (m.sent or now) + F.MUS_GAP}
+    return
+  end
+  m.sent = now
+  if not m.inited then
+    m.inited = true
+    pcall(F.cef_send, 'onAppInit')
+  end
+  if kind == 'stop' then
+    if m.now then
+      m.now.off = F.mus_pos()
+      m.now.playing = false
+      pcall(F.cef_send, 'stopTrack|' .. m.now.id)
+    end
+    return
+  end
+  local cat = track.cat or 1
+  -- The server asked to only choose (the phone does the same then): nothing plays here.
+  if not m.bar_srv then
+    pcall(F.cef_send, 'selectTrack|' .. track.id .. '|' .. cat)
+    return
+  end
+  sec = math.floor(sec or 0)
+  if sec > 0 then pcall(F.cef_send, 'rewindTrack|' .. track.id .. '|' .. sec)
+  else pcall(F.cef_send, 'playTrack|' .. track.id .. '|' .. cat) end
+  m.now = {id = track.id, name = track.name, artist = track.artist, dur = track.dur or 0, cat = cat,
+    playing = true, at = os.clock(), off = sec}
+  F.mus_hist_add(track)
+end
+
+-- Plays a track of a list: the list becomes the queue.
+-- src: the genre the list is of (its next page goes on the queue), or another word.
+function F.mus_play(list, i, cat, src)
+  local m = F.mus
+  local t = list[i]
+  if not t then return end
+  m.queue = {}
+  for k, v in ipairs(list) do m.queue[k] = {id = v.id, name = v.name, artist = v.artist, dur = v.dur, cat = v.cat or cat} end
+  m.qi = i
+  m.qsrc = src
+  F.mus_do('play', m.queue[i], 0)
+end
+
+function F.mus_toggle()
+  local m = F.mus
+  if not m.now then
+    if m.queue[m.qi] then F.mus_do('play', m.queue[m.qi], 0) end
+    return
+  end
+  if m.now.playing then F.mus_do('stop')
+  else
+    local pos = m.now.off or 0
+    if m.now.dur > 0 and pos >= m.now.dur then pos = 0 end
+    F.mus_do('play', m.now, pos)
+  end
+end
+
+function F.mus_seek(sec)
+  local p = F.mus.now
+  if not p or p.dur <= 0 then return end
+  F.mus_do('play', p, math.max(0, math.min(p.dur - 1, sec)))
+end
+
+function F.mus_next(auto)
+  local m = F.mus
+  local n = #m.queue
+  if n == 0 then return end
+  local i
+  if auto and cfg.mus_repeat == 2 then i = m.qi
+  elseif cfg.mus_shuffle == 1 and n > 1 then
+    repeat i = math.random(1, n) until i ~= m.qi
+  else
+    i = m.qi + 1
+    if i > n then
+      -- The end of a genre's list: the next page comes and play goes on from it.
+      local genre = m.qsrc and F.mus_cat(m.qsrc) and F.MUS_GENRES[F.mus_cat(m.qsrc)][1] == m.qsrc
+      if genre and not F.mus_list(m.qsrc).done then
+        F.mus_more(m.qsrc)
+        m.after_more = true
+        return
+      end
+      if cfg.mus_repeat == 1 or not auto then i = 1 else return end
+    end
+  end
+  m.qi = i
+  F.mus_do('play', m.queue[i], 0)
+end
+
+function F.mus_prev()
+  local m = F.mus
+  if #m.queue == 0 then return end
+  -- Past the first seconds «back» starts the same track again, as players do.
+  if m.now and F.mus_pos() > 5 then
+    F.mus_do('play', m.now, 0)
+    return
+  end
+  m.qi = math.max(1, m.qi - 1)
+  F.mus_do('play', m.queue[m.qi], 0)
+end
+
+function F.mus_fav(t)
+  local m = F.mus
+  if not t or t.id < 0 then return end
+  if m.fav_set[t.id] then pcall(F.cef_send, 'removeFromFavorite|' .. t.id)
+  else pcall(F.cef_send, 'addToFavorite|' .. t.id) end
+end
+
+function F.mus_fav_set(list)
+  local m = F.mus
+  m.favs, m.fav_set = {}, {}
+  for _, id in ipairs(list or {}) do
+    id = tonumber(id)
+    if id and not m.fav_set[id] then
+      m.favs[#m.favs + 1] = id
+      m.fav_set[id] = true
+    end
+  end
+end
+
+-- What the server says to the phone.
+function F.mus_packet(text)
+  if not text:find('azpotify', 1, true) then return end
+  local m = F.mus
+  for ev, body in text:gmatch("event%.azpotify%.(%a+)['\"]%s*,%s*`(.-)`%s*%)") do
+    local ok, args = pcall(F.json_value, body, 1)
+    if ok and type(args) == 'table' then
+      if ev == 'inititalizeFavorites' then
+        F.mus_fav_set(type(args[1]) == 'table' and args[1] or {})
+        m.fav_tracks = nil
+      elseif ev == 'addToFavoriteTrackId' and tonumber(args[1]) then
+        local id = tonumber(args[1])
+        if not m.fav_set[id] then
+          m.favs[#m.favs + 1] = id
+          m.fav_set[id] = true
+          m.fav_tracks = nil
+        end
+      elseif ev == 'removeFromFavoriteTrackId' and tonumber(args[1]) then
+        local id = tonumber(args[1])
+        local keep = {}
+        for _, v in ipairs(m.favs) do if v ~= id then keep[#keep + 1] = v end end
+        F.mus_fav_set(keep)
+        m.fav_tracks = nil
+      elseif ev == 'stopTrackEvent' then
+        if m.now and m.now.playing then
+          m.now.off = F.mus_pos()
+          m.now.playing = false
+        end
+      elseif ev == 'setAutoSwitchToNextTrack' then
+        m.auto_srv = args[1] ~= false and args[1] ~= 0
+      elseif ev == 'setNowPlayingBarShowed' then
+        m.bar_srv = args[1] ~= false and args[1] ~= 0
+      elseif ev == 'setRadioTrackStatus' and tonumber(args[1]) then
+        local r = F.mus_list('radio').tracks[tonumber(args[1]) + 1]
+        if r and type(args[2]) == 'string' then r.artist = F.trim(args[2]) end
+      end
+    end
+  end
+end
+
+-- What was played, newest first, kept between sessions.
+function F.mus_hist()
+  local m = F.mus
+  if m.hist then return m.hist end
+  m.hist = {}
+  for _, row in ipairs(F.read_lines('fhelp_music.txt')) do
+    local id, dur, cat, name, artist = row:match('^(-?%d+)|(%d+)|(%d+)|([^|]*)|(.*)$')
+    if id and #m.hist < F.MUS_HIST_MAX then
+      m.hist[#m.hist + 1] = {id = tonumber(id), dur = tonumber(dur), cat = tonumber(cat), name = name, artist = artist}
+    end
+  end
+  return m.hist
+end
+
+function F.mus_hist_add(t)
+  local h = F.mus_hist()
+  for i = #h, 1, -1 do if h[i].id == t.id then table.remove(h, i) end end
+  table.insert(h, 1, {id = t.id, dur = t.dur or 0, cat = t.cat or 1, name = t.name or '', artist = t.artist or ''})
+  while #h > F.MUS_HIST_MAX do table.remove(h) end
+  local rows = {}
+  for _, r in ipairs(h) do
+    rows[#rows + 1] = table.concat({r.id, math.floor(r.dur), r.cat, (r.name:gsub('|', '/')), (r.artist:gsub('|', '/'))}, '|')
+  end
+  F.write_lines('fhelp_music.txt', rows)
+end
+
+function F.mus_time(s)
+  s = math.max(0, math.floor(s or 0))
+  return string.format('%d:%02d', math.floor(s / 60), s % 60)
+end
+
+function F.mus_cmd(arg)
+  arg = F.lower_fast(F.trim(arg or ''))
+  if arg == 'next' or arg == 'дальше' then F.mus_next()
+  elseif arg == 'prev' or arg == 'назад' then F.mus_prev()
+  elseif arg == 'pause' or arg == 'пауза' or arg == 'play' then F.mus_toggle()
+  else
+    page = 'music'
+    if not show then F.toggle(true) end
+  end
+end
+
+-- A row of a track: a click plays it, the heart is the favourite, «+» puts it next.
+function F.mus_row(t, list, i, cat, id, src)
+  local m = F.mus
+  local p = imgui.GetCursorScreenPos()
+  local w = F.inner_w()
+  local h = F.s(46)
+  local ib = F.s(30)
+  local cur = m.now and m.now.id == t.id
+  local clicked, hovered = F.hotspot('##mrow' .. id, p.x, p.y, math.max(1, w - ib * 2 - F.s(12)), h - 4)
+  F.round_rect(p.x, p.y, w, h - 4, cur and F.col('accent', 40) or (hovered and F.col('raised') or F.col('side', 140)), nil, 10)
+  local glyph = F.faico(cur and m.now.playing and 'ICON_FA_VOLUME_UP' or 'ICON_FA_PLAY')
+  F.text_at(font_main, 16, p.x + F.s(12), p.y + (h - 4 - F.s(16)) / 2 - 1, F.col(cur and 'accent_hi' or 'text', cur and 255 or 120), glyph)
+  local tx = p.x + F.s(40)
+  local tail = t.dur and t.dur > 0 and F.mus_time(t.dur) or ''
+  local tw = F.text_w(font_main, tail)
+  local right = p.x + w - ib * 2 - F.s(16)
+  F.text_at(font_main, 16, tx, p.y + F.s(4), F.col(cur and 'accent_hi' or 'text'), F.fit_text(font_main, t.name ~= '' and t.name or 'Без названия', right - tx - tw - 10))
+  F.text_at(font_main, 16, tx, p.y + F.s(23), F.col('text', 120), F.fit_text(font_main, t.artist, right - tx - tw - 10))
+  if tail ~= '' then F.text_at(font_main, 16, right - tw, p.y + F.s(13), F.col('text', 120), tail) end
+  local iy = p.y + (h - 4 - ib) / 2
+  local bx = p.x + w - ib - F.s(6)
+  if t.id >= 0 and F.ghost_icon('##mfav' .. id, bx, iy, m.fav_set[t.id] and 'ICON_FA_HEART' or 'ICON_FA_HEART', m.fav_set[t.id] and 'Убрать из избранного' or 'В избранное', m.fav_set[t.id]) then F.mus_fav(t) end
+  if F.ghost_icon('##mnext' .. id, bx - ib - 2, iy, 'ICON_FA_PLUS', 'Играть следующим') then
+    local q = {id = t.id, name = t.name, artist = t.artist, dur = t.dur, cat = t.cat or cat}
+    if #m.queue == 0 then m.queue, m.qi = {q}, 1 else table.insert(m.queue, m.qi + 1, q) end
+    F.notify('Следующим: ' .. (t.name ~= '' and t.name or 'трек'), true)
+  end
+  if clicked then F.mus_play(list, i, cat, src) end
+  F.advance(p, w, h)
+end
+
+function F.mus_rows(list, cat, prefix, cap, src)
+  local n = math.min(#list, cap or #list)
+  for i = 1, n do F.mus_row(list[i], list, i, cat, prefix .. i, src) end
+end
+
+-- The player at the top of the page.
+function F.mus_player()
+  local m = F.mus
+  F.card_begin()
+  local p = m.now
+  if p then
+    F.text_at(font_bold, 18, imgui.GetCursorScreenPos().x, imgui.GetCursorScreenPos().y, F.col('text'), F.fit_text(font_bold, p.name, F.inner_w()))
+    F.advance(imgui.GetCursorScreenPos(), F.inner_w(), F.s(24))
+    F.hint(p.artist)
+    if p.dur > 0 then
+      local pos = F.mus_pos()
+      local q = imgui.GetCursorScreenPos()
+      local w = F.inner_w()
+      local bh = F.s(6)
+      local hit, hov = F.hotspot('##mseek', q.x, q.y, w, F.s(16))
+      F.round_rect(q.x, q.y + F.s(5), w, bh, F.col('text', 40), nil, 3)
+      F.round_rect(q.x, q.y + F.s(5), math.max(bh, w * pos / p.dur), bh, F.col('accent'), nil, 3)
+      if hov then
+        local mx = imgui.GetMousePos().x
+        F.tip('Перемотать на ' .. F.mus_time((mx - q.x) / w * p.dur))
+        if hit then F.mus_seek((mx - q.x) / w * p.dur) end
+      end
+      F.advance(q, w, F.s(18))
+      F.hint(F.mus_time(pos) .. ' / ' .. F.mus_time(p.dur))
+    else
+      F.hint(p.playing and 'Играет' or 'На паузе')
+    end
+  else
+    F.hint('Ничего не играет. Выбери трек ниже: он заиграет так же, как из телефона.')
+  end
+  local playing = p and p.playing
+  if F.button(F.icon_label('ICON_FA_STEP_BACKWARD', '') .. '##mprev', 60, 0) then F.mus_prev() end
+  imgui.SameLine(0, 6)
+  if F.button(F.icon_label(playing and 'ICON_FA_PAUSE' or 'ICON_FA_PLAY', playing and 'Пауза' or 'Играть') .. '##mtog', 150, 0, 'primary') then F.mus_toggle() end
+  imgui.SameLine(0, 6)
+  if F.button(F.icon_label('ICON_FA_STEP_FORWARD', '') .. '##mnext', 60, 0) then F.mus_next() end
+  imgui.SameLine(0, 14)
+  if F.button(F.icon_label('ICON_FA_RANDOM', cfg.mus_shuffle == 1 and 'Вперемешку' or 'По порядку') .. '##mshuf', 160, 0, cfg.mus_shuffle == 1 and 'primary' or nil) then
+    cfg.mus_shuffle = cfg.mus_shuffle == 1 and 0 or 1
+    dirty = true
+  end
+  imgui.SameLine(0, 6)
+  local rep = ({[0] = 'Без повтора', [1] = 'Повтор списка', [2] = 'Повтор трека'})[cfg.mus_repeat] or 'Без повтора'
+  if F.button(F.icon_label('ICON_FA_REDO', rep) .. '##mrep', 180, 0, cfg.mus_repeat > 0 and 'primary' or nil) then
+    cfg.mus_repeat = (cfg.mus_repeat + 1) % 3
+    dirty = true
+  end
+  if p and p.id >= 0 then
+    imgui.SameLine(0, 6)
+    if F.button(F.icon_label('ICON_FA_HEART', m.fav_set[p.id] and 'В избранном' or 'В избранное') .. '##mfavnow', 170, 0, m.fav_set[p.id] and 'primary' or nil) then F.mus_fav(p) end
+  end
+  if not m.bar_srv then F.hint('Сейчас сервер принимает только выбор трека (как телефон в этом режиме): трек выберется, а играть будет игра.', F.cvec('accent_hi')) end
+  F.card_end()
+end
+
+F.MUS_SECS = {{'genres', 'Жанры'}, {'search', 'Поиск'}, {'favs', 'Избранное'}, {'queue', 'Очередь'}, {'hist', 'История'}, {'set', 'Настройки'}}
+
+function F.draw_music()
+  local m = F.mus
+  F.page_head('Музыка', 'Треки azpotify без телефона: жанры, поиск, избранное, очередь и плашка на экране')
+  F.mus_player()
+  local sec = F.sections('music', F.MUS_SECS)
+  if sec == 'search' then
+    F.card_begin()
+    F.field('##mq', 'Название трека или исполнитель…', ui.mus_q, 120, F.inner_w() - F.s(130), 'mus_q')
+    imgui.SameLine(0, 8)
+    local q = F.trim(F.buf_get(ui.mus_q))
+    if F.button('Найти##mfind', 120, 0, 'primary') then F.mus_search(q) end
+    -- Search as you type: a pause of half a second after the last key.
+    if q ~= (m.typed or '') then m.typed, m.typed_at = q, os.clock() end
+    if m.typed_at and os.clock() - m.typed_at > 0.6 and q ~= (m.sq or '') and #q >= 2 then
+      m.typed_at = nil
+      F.mus_search(q)
+    end
+    local f = m.found
+    if not f then F.hint('Начни вводить название — список появится сам.')
+    elseif f.loading then F.hint('Ищу…')
+    elseif f.err then F.hint(f.err, F.cvec('bad', 0.9))
+    elseif #f.tracks == 0 then F.hint('Ничего не нашлось.')
+    else F.mus_rows(f.tracks, F.mus_cat(m.genre or 'top'), 's', 200, 'search') end
+    F.card_end()
+  elseif sec == 'favs' then
+    F.card_begin()
+    if #m.favs == 0 then
+      F.hint('Избранное приходит с сервера, когда открываешь музыку. Нажми на сердечко у трека, чтобы добавить.')
+      if F.button('Получить с сервера##mfinit', 220, 0) then
+        m.inited = true
+        pcall(F.cef_send, 'onAppInit')
+      end
+    else
+      if not m.fav_tracks and not m.fav_loading then F.mus_fav_load() end
+      if m.fav_loading and not m.fav_tracks then F.hint('Загружаю…')
+      elseif m.fav_tracks then
+        F.mus_rows(m.fav_tracks, F.mus_cat(m.genre or 'top'), 'f', nil, 'fav')
+      end
+    end
+    F.card_end()
+  elseif sec == 'queue' then
+    F.card_begin()
+    if #m.queue == 0 then F.hint('Очередь пуста: включи трек из жанра, поиска или избранного, он и следующие за ним попадут сюда.')
+    else
+      F.hint('Сейчас ' .. m.qi .. ' из ' .. #m.queue .. '. «+» у трека ставит его следующим.')
+      if F.button('Очистить очередь##mqclr', 200, 0) then m.queue, m.qi = {}, 0 end
+      local view = {}
+      for i = 1, math.min(#m.queue, 150) do view[i] = m.queue[i] end
+      for i, t in ipairs(view) do
+        F.mus_row(t, view, i, t.cat, 'q' .. i, 'queue')
+      end
+    end
+    F.card_end()
+  elseif sec == 'hist' then
+    F.card_begin()
+    local h = F.mus_hist()
+    if #h == 0 then F.hint('Здесь будут треки, которые ты включал.') else F.mus_rows(h, 1, 'h', nil, 'hist') end
+    F.card_end()
+  elseif sec == 'set' then
+    F.card_begin('Музыка', nil, 'ICON_FA_MUSIC')
+    if F.switch('mbar', 'Плашка «сейчас играет» на экране', cfg.mus_bar == 1, 'Название, время и полоска. Пока меню открыто, её можно перетащить и нажимать кнопки') then cfg.mus_bar = cfg.mus_bar == 1 and 0 or 1 dirty = true end
+    if F.switch('mkeys', 'Мультимедийные клавиши', cfg.mus_keys == 1, 'Play/Pause, «следующий» и «предыдущий» на клавиатуре управляют музыкой в игре') then cfg.mus_keys = cfg.mus_keys == 1 and 0 or 1 dirty = true end
+    if F.switch('mauto', 'Следующий трек сам', cfg.mus_auto == 1, 'Когда трек кончился, включается следующий из очереди') then cfg.mus_auto = cfg.mus_auto == 1 and 0 or 1 dirty = true end
+    if F.button('Вернуть плашку на место##mbarr', 220, 0) then cfg.mus_x, cfg.mus_y = -1, -1 dirty = true end
+    F.divider()
+    F.hint('Команды: /fmusic — открыть, /fmusic next, /fmusic prev, /fmusic pause.')
+    F.hint('Списки треков fHelper берёт с того же адреса, что и телефон игры. Играет сама игра: громкость — в настройках звука игры.')
+    F.card_end()
+  else
+    F.card_begin()
+    m.genre = m.genre or 'top'
+    local pick = F.pill_row('##mgen', F.MUS_GENRES, m.genre)
+    if pick then m.genre = pick end
+    imgui.Spacing()
+    local l = F.mus_list(m.genre)
+    if l.page == 0 and not l.loading and not l.err then F.mus_more(m.genre) end
+    local cat = F.mus_cat(m.genre)
+    F.mus_rows(l.tracks, cat, 'g' .. m.genre, nil, m.genre)
+    if l.err then
+      F.hint(l.err, F.cvec('bad', 0.9))
+      if F.button('Повторить##mretry', 160, 0) then l.err = nil end
+    elseif l.loading then F.hint('Загружаю…')
+    elseif not l.done and l.page > 0 then
+      if F.button('Ещё треки##mmore', 200, 0) then F.mus_more(m.genre) end
+    end
+    F.card_end()
+  end
+end
+
+-- The bar on the screen.
+function F.mus_bar_on()
+  local m = F.mus
+  if hidden or cfg.mus_bar ~= 1 or not m.now then return false end
+  if not m.now.playing and os.clock() - (m.now.at or 0) > 600 then return false end
+  local ok, pause = pcall(isPauseMenuActive)
+  return not (ok and pause)
+end
+
+function F.draw_mus_bar()
+  local m = F.mus
+  local p = m.now
+  if not p then return end
+  local io = imgui.GetIO()
+  local sw, sh = io.DisplaySize.x, io.DisplaySize.y
+  local ts = tonumber(cfg.mus_scale) or 1
+  local w, h = 300 * ts, (show and 78 or 54) * ts
+  local x = cfg.mus_x >= 0 and cfg.mus_x or 20
+  local y = cfg.mus_y >= 0 and cfg.mus_y or (sh - h - sh * 0.32)
+  x, y = math.max(0, math.min(sw - w, x)), math.max(0, math.min(sh - h, y))
+  local WF = imgui.WindowFlags
+  local flags = WF.NoTitleBar + WF.NoResize + WF.NoScrollbar + WF.NoScrollWithMouse + WF.NoCollapse
+    + WF.NoSavedSettings + WF.NoFocusOnAppearing + WF.NoBringToFrontOnFocus + WF.NoNavInputs
+    + WF.NoNavFocus + WF.NoMove + (WF.NoBackground or 0)
+  if not show then flags = flags + WF.NoMouseInputs end
+  imgui.SetNextWindowPos(imgui.ImVec2(x, y), imgui.Cond.Always)
+  imgui.SetNextWindowSize(imgui.ImVec2(w, h), imgui.Cond.Always)
+  imgui.PushStyleVarVec2(imgui.StyleVar.WindowPadding, imgui.ImVec2(0, 0))
+  imgui.PushStyleVarFloat(imgui.StyleVar.WindowBorderSize, 0)
+  imgui.Begin('fhelp-music', nil, flags)
+  F.use_font(font_main)
+  local r = math.max(8, 12 * ts)
+  F.round_rect(x, y, w, h, F.col('panel', 240), F.col('text', 34), r)
+  local glyph = F.faico(p.playing and 'ICON_FA_MUSIC' or 'ICON_FA_PAUSE')
+  F.text_at(font_main, 16, x + 14 * ts, y + 17 * ts, F.col('accent_hi'), glyph, nil, ts)
+  local tx = x + 40 * ts
+  local tw = (w - 54 * ts) / ts
+  F.text_at(font_bold, 16, tx, y + 8 * ts, F.col('text'), F.fit_text(font_bold, p.name, tw * 0.95), nil, ts)
+  local sub = p.artist
+  if p.dur > 0 then sub = F.mus_time(F.mus_pos()) .. ' / ' .. F.mus_time(p.dur) .. '  ·  ' .. sub end
+  F.text_at(font_main, 14, tx, y + 28 * ts, F.col('text', 160), F.fit_text(font_main, sub, tw / 0.875), nil, ts)
+  if p.dur > 0 then
+    local bw = w - 2 * r
+    F.round_rect(x + r, y + 47 * ts, bw, 3 * ts, F.col('text', 40), nil, 2)
+    F.round_rect(x + r, y + 47 * ts, math.max(2, bw * F.mus_pos() / p.dur), 3 * ts, F.col('accent'), nil, 2)
+  end
+  if show then
+    local by = y + 52 * ts
+    local bw = 40 * ts
+    local cx = x + w / 2
+    local function btn(id, icon, bx, fn)
+      local hit, hov = F.hotspot(id, bx, by, bw, 22 * ts)
+      local g = F.faico(icon)
+      F.text_at(font_main, 16, bx + (bw - F.text_w(font_main, g) * ts) / 2, by + 2 * ts, F.col(hov and 'accent_hi' or 'text', hov and 255 or 200), g, nil, ts)
+      if hit then fn() end
+    end
+    btn('##mbprev', 'ICON_FA_STEP_BACKWARD', cx - bw * 1.5 - 6, F.mus_prev)
+    btn('##mbtog', p.playing and 'ICON_FA_PAUSE' or 'ICON_FA_PLAY', cx - bw / 2, F.mus_toggle)
+    btn('##mbnext', 'ICON_FA_STEP_FORWARD', cx + bw / 2 + 6, F.mus_next)
+    -- Dragged by its top part.
+    local _, hov = F.hotspot('##mbdrag', x, y, w, 46 * ts)
+    if hov then F.tip('Перетащи, чтобы сдвинуть') end
+    if imgui.IsItemActive() and imgui.IsMouseDragging(0) then
+      local md = io.MouseDelta
+      cfg.mus_x = math.max(0, math.min(sw - w, x + md.x))
+      cfg.mus_y = math.max(0, math.min(sh - h, y + md.y))
+      dirty = true
+    end
+  end
+  F.done_font(font_main)
+  imgui.End()
+  imgui.PopStyleVar(2)
 end
 
 -- Text field with the same paste handling as binds.
@@ -26418,6 +27470,7 @@ function F.draw_contents(ww, wh)
   elseif page == 'binds' then draw_id, draw_fn = '##binds', F.draw_binds
   elseif page == 'notes' then draw_id, draw_fn = '##notes', F.draw_notes
   elseif page == 'calc' then draw_id, draw_fn = '##calc', F.draw_calc
+  elseif page == 'music' then draw_id, draw_fn = '##music', F.draw_music
   elseif page == 'craft' then draw_id, draw_fn = '##craft', F.draw_craft
   elseif page == 'screen' then draw_id, draw_fn = '##screen', F.draw_screen
   elseif page == 'shops' then draw_id, draw_fn = '##shops', F.draw_shops_page
@@ -26482,6 +27535,7 @@ function F.draw()
   imgui.Begin('fhelp', nil, flags)
   if imgui.SetWindowFontScale then imgui.SetWindowFontScale(cfg.scale or 1) end
   F.draw_contents(ww, wh)
+  pcall(F.snow_window, 'menu')
   local overlay_x, overlay_y
   if modal and not collapsed then
     local p = imgui.GetWindowPos()
@@ -26537,6 +27591,9 @@ if imgui_ok then
   F.car_frame.HideCursor = true
   F.car_frame.LockPlayer = false
   F.toast_frame = imgui.OnFrame(function() return F.toast_on() end, F.rep_wrap('toasts', F.draw_toasts))
+  F.mus_frame = imgui.OnFrame(function() return F.mus_bar_on() end, F.rep_wrap('music', F.draw_mus_bar))
+  F.mus_frame.HideCursor = true
+  F.mus_frame.LockPlayer = false
   F.qty_frame = imgui.OnFrame(function() return F.qty ~= nil end, F.rep_wrap('qty', F.draw_qty))
   F.qty_frame.HideCursor = false
   F.qty_frame.LockPlayer = true
@@ -26782,7 +27839,7 @@ function F.read_hotkey()
   F.fire_binds()
 end
 
-F.BUILD = 50
+F.BUILD = 51
 
 --@full{
 -- Updates. This whole region is left out of the build for the launcher (tools/release.py):
@@ -27290,6 +28347,7 @@ function main()
     F.queue('reload_self')
   end)
   sampRegisterChatCommand('fcalc', F.calc_cmd)
+  sampRegisterChatCommand('fmusic', F.mus_cmd)
   sampRegisterChatCommand('fcar', F.car_scan)
   sampRegisterChatCommand('fupdate', F.upd_cmd) --@full
   sampRegisterChatCommand('fchest', F.chest_cmd)
@@ -27341,6 +28399,12 @@ function main()
     F.guard('окно количества', F.qty_tick)
     F.guard('окно инвентаря', F.iv_tick)
     F.guard('логи чата', F.led_fill_tick, now)
+    F.guard('музыка', F.mus_tick, now)
+    if not F._ny_at or now - F._ny_at > 60 then
+      F._ny_at = now
+      F.guard('новый год', F.ny_tick)
+    end
+    F.guard('игроки рядом', F.dlg_near_tick)
     F.guard('управление персонажем', F.ctl_tick)
     -- What fails here is caught, counted and written to the journal once: the report shows it.
     F.guard('память', F.mem_tick, now)
@@ -27496,6 +28560,10 @@ function onSendPacket(id, bs)
   local ok, n = pcall(raknetBitStreamGetNumberOfBytesUsed, bs)
   if ok then F.note_bytes(n, false) end
   if id == 220 then
+    -- АнтиЛудоман: what opens a case stays here, the server never gets it.
+    local okt, text = pcall(F.cef_out_text, bs)
+    pcall(raknetBitStreamResetReadPointer, bs)
+    if okt and text and F.ludo_block(text) then return false end
     pcall(F.car_sent, bs)
     pcall(raknetBitStreamResetReadPointer, bs)
     pcall(F.gas_sent, bs)
